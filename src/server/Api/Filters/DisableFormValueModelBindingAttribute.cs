@@ -12,7 +12,7 @@ public class DisableFormValueModelBindingAttribute : Attribute, IResourceFilter
         IList<IValueProviderFactory> factories = context.ValueProviderFactories;
         for (int i = factories.Count - 1; i >= 0; i--)
         {
-            if (factories[i] is FormValueProviderFactory or JQueryFormValueProviderFactory)
+            if (factories[i] is FormValueProviderFactory or JQueryFormValueProviderFactory or FormFileValueProviderFactory)
             {
                 factories.RemoveAt(i);
             }

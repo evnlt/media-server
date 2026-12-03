@@ -1,12 +1,14 @@
 using System.Globalization;
 using Infrastructure.Enums;
+using Infrastructure.Models;
 using Infrastructure.Settings;
 
 namespace Infrastructure.Common;
 
 public static class FfmpegArgumentBuilder
 {
-    public static List<string> Build(TranscodeSettings settings, int threadCount, string inputPath, string outputPath)
+    public static List<string> Build(
+        TranscodeSettings settings, TranscodeOptionsModel options, int threadCount, string inputPath, string outputPath)
     {
         CodecProfileSettings profile = Profile(settings);
         string threads = threadCount.ToString(CultureInfo.InvariantCulture);
@@ -16,16 +18,15 @@ public static class FfmpegArgumentBuilder
             "-hide_banner", "-nostdin", "-nostats", "-loglevel", "error", "-progress", "pipe:1", "-y",
             "-threads", threads, "-filter_threads", threads,
             "-i", inputPath,
-            "-map", "0:v:0",
-            "-map", "0:a?",
-            "-vf", ScaleFilter(settings.MaxHeight),
+            // "V" rather than "v" skips cover art, which is a video stream too.
+            "-map", "0:V:0",
+            .. AudioArguments(settings, options.AudioStreamIndex),
+            "-vf", ScaleFilter(options.MaxHeight),
             "-c:v", VideoEncoder(settings.Codec),
             "-preset", profile.Preset,
             "-crf", profile.Crf.ToString(CultureInfo.InvariantCulture),
             .. EncoderThreadArguments(settings.Codec, threads),
             "-pix_fmt", "yuv420p",
-            "-c:a", "aac",
-            "-b:a", $"{settings.AudioBitrateKbps.ToString(CultureInfo.InvariantCulture)}k",
             "-movflags", "+faststart",
             outputPath
         ];
@@ -39,6 +40,22 @@ public static class FfmpegArgumentBuilder
             TranscodeCodec.Av1 => "libsvtav1",
             _ => throw new ArgumentOutOfRangeException(nameof(codec), codec, "Unsupported codec.")
         };
+    }
+
+    // Browsers only play the first audio track of an MP4, so exactly one is kept: the one the user picked.
+    private static string[] AudioArguments(TranscodeSettings settings, int? audioStreamIndex)
+    {
+        if (audioStreamIndex is null)
+        {
+            return ["-an"];
+        }
+
+        return
+        [
+            "-map", $"0:{audioStreamIndex.Value.ToString(CultureInfo.InvariantCulture)}",
+            "-c:a", "aac",
+            "-b:a", $"{settings.AudioBitrateKbps.ToString(CultureInfo.InvariantCulture)}k"
+        ];
     }
 
     // libx264 takes a plain thread count; SVT-AV1 ignores it and wants its own "lp" parameter.

@@ -7,5 +7,6 @@ public enum MediaFileStatus
     Transcoding = 2,
     Ready = 3,
     Failed = 4,
-    Missing = 5
+    Missing = 5,
+    AwaitingOptions = 6
 }

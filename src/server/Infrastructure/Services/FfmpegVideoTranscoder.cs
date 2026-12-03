@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
+using System.Text.Json;
 using Infrastructure.Abstraction.Services;
 using Infrastructure.Common;
 using Infrastructure.Exceptions;
@@ -13,6 +14,7 @@ namespace Infrastructure.Services;
 public class FfmpegVideoTranscoder : IVideoTranscoder
 {
     private const int StderrTailLines = 20;
+    private const int ProbeTimeoutSeconds = 60;
 
     private readonly TranscodeSettings _settings;
     private readonly StorageSettings _storageSettings;
@@ -32,7 +34,11 @@ public class FfmpegVideoTranscoder : IVideoTranscoder
     }
 
     public async Task<double?> TranscodeAsync(
-        string inputPath, string outputPath, Action<double>? onProgress = null, CancellationToken cancellationToken = default)
+        string inputPath,
+        string outputPath,
+        TranscodeOptionsModel options,
+        Action<double>? onProgress = null,
+        CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
 
@@ -49,7 +55,7 @@ public class FfmpegVideoTranscoder : IVideoTranscoder
         try
         {
             double? inputSeconds = await ProbeDurationAsync(inputPath, jobCancellation.Token);
-            await EncodeAsync(inputPath, outputPath, inputSeconds, onProgress, jobCancellation.Token);
+            await EncodeAsync(inputPath, outputPath, options, inputSeconds, onProgress, jobCancellation.Token);
             outputSeconds = await ProbeDurationAsync(outputPath, jobCancellation.Token);
             VerifyDuration(inputPath, inputSeconds, outputSeconds);
         }
@@ -69,6 +75,36 @@ public class FfmpegVideoTranscoder : IVideoTranscoder
         _logger.LogInformation("Transcoded {Input} in {Elapsed}.", inputPath, stopwatch.Elapsed);
 
         return outputSeconds;
+    }
+
+    public async Task<MediaProbeModel> ProbeAsync(string inputPath, CancellationToken cancellationToken = default)
+    {
+        // Runs inside the upload request, so a stuck ffprobe must not hold it open.
+        using CancellationTokenSource probeCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        probeCancellation.CancelAfter(TimeSpan.FromSeconds(ProbeTimeoutSeconds));
+
+        ToolResultModel result;
+        try
+        {
+            result = await RunProbeAsync(
+                ["-v", "error", "-show_entries", FfprobeOutputParser.StreamEntries, "-of", "json", inputPath], probeCancellation.Token);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new TranscodeFailedException($"Reading the video's tracks took longer than {ProbeTimeoutSeconds} seconds.", null, string.Empty);
+        }
+
+        MediaProbeModel? probe;
+        try
+        {
+            probe = FfprobeOutputParser.ParseStreams(result.StandardOutput);
+        }
+        catch (JsonException ex)
+        {
+            throw new TranscodeFailedException("ffprobe returned unreadable stream information.", ex);
+        }
+
+        return probe ?? throw new TranscodeFailedException("The file has no video stream.", null, string.Empty);
     }
 
     public int StopLeftovers()
@@ -108,10 +144,15 @@ public class FfmpegVideoTranscoder : IVideoTranscoder
     }
 
     private async Task EncodeAsync(
-        string inputPath, string outputPath, double? inputSeconds, Action<double>? onProgress, CancellationToken cancellationToken)
+        string inputPath,
+        string outputPath,
+        TranscodeOptionsModel options,
+        double? inputSeconds,
+        Action<double>? onProgress,
+        CancellationToken cancellationToken)
     {
         using Process process = ToolProcess.Create(
-            _settings.FfmpegPath, FfmpegArgumentBuilder.Build(_settings, _threads, inputPath, outputPath));
+            _settings.FfmpegPath, FfmpegArgumentBuilder.Build(_settings, options, _threads, inputPath, outputPath));
 
         LineTail stderrTail = new(StderrTailLines);
         process.ErrorDataReceived += (_, e) => stderrTail.Add(e.Data);
@@ -123,7 +164,13 @@ public class FfmpegVideoTranscoder : IVideoTranscoder
         }
 
         _logger.LogInformation(
-            "Transcoding {Input} to {Output} as {Codec} on {Threads} thread(s).", inputPath, outputPath, _settings.Codec, _threads);
+            "Transcoding {Input} to {Output} as {Codec} at up to {MaxHeight}p with audio stream {AudioStream} on {Threads} thread(s).",
+            inputPath,
+            outputPath,
+            _settings.Codec,
+            options.MaxHeight,
+            options.AudioStreamIndex?.ToString(CultureInfo.InvariantCulture) ?? "none",
+            _threads);
 
         StartEncoder(process);
         process.BeginErrorReadLine();
@@ -193,11 +240,18 @@ public class FfmpegVideoTranscoder : IVideoTranscoder
 
     private async Task<double?> ProbeDurationAsync(string path, CancellationToken cancellationToken)
     {
+        ToolResultModel result = await RunProbeAsync(["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", path], cancellationToken);
+
+        return FfprobeOutputParser.ParseDuration(result.StandardOutput);
+    }
+
+    // The input path is always the last argument.
+    private async Task<ToolResultModel> RunProbeAsync(string[] arguments, CancellationToken cancellationToken)
+    {
         ToolResultModel result;
         try
         {
-            result = await ToolProcess.RunAsync(
-                _settings.FfprobePath, ["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", path], cancellationToken);
+            result = await ToolProcess.RunAsync(_settings.FfprobePath, arguments, cancellationToken);
         }
         catch (Exception ex) when (ex is Win32Exception or InvalidOperationException)
         {
@@ -206,10 +260,11 @@ public class FfmpegVideoTranscoder : IVideoTranscoder
 
         if (result.ExitCode != 0)
         {
-            throw new TranscodeFailedException($"ffprobe exited with code {result.ExitCode} for '{path}'.", result.ExitCode, result.StandardError);
+            throw new TranscodeFailedException(
+                $"ffprobe exited with code {result.ExitCode} for '{arguments[^1]}'.", result.ExitCode, result.StandardError);
         }
 
-        return FfprobeOutputParser.ParseDuration(result.StandardOutput);
+        return result;
     }
 
     // Fails startup with a readable message instead of failing the first upload.

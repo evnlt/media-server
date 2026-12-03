@@ -1,3 +1,5 @@
+import type { LocalAudioTrack } from './local-tracks';
+
 export function formatSize(bytes: number): string {
   if (bytes < 1024) {
     return `${bytes} B`;
@@ -24,4 +26,32 @@ export function formatDuration(totalSeconds: number): string {
   }
 
   return `${m}:${s}`;
+}
+
+export function formatAudioTrack(track: LocalAudioTrack, position: number): string {
+  const name = [track.language, track.title].filter((part) => part !== null).join(' - ');
+  const format = [track.codec, formatChannels(track.channels)].filter((part) => part !== null).join(', ');
+  let label = `${position + 1}. ${name === '' ? 'Unnamed track' : name}`;
+  if (format !== '') {
+    label += ` (${format})`;
+  }
+
+  return track.isDefault ? `${label} [default]` : label;
+}
+
+function formatChannels(channels: number | null): string | null {
+  switch (channels) {
+    case null:
+      return null;
+    case 1:
+      return 'mono';
+    case 2:
+      return 'stereo';
+    case 6:
+      return '5.1';
+    case 8:
+      return '7.1';
+    default:
+      return `${channels} ch`;
+  }
 }

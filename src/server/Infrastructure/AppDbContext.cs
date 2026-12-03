@@ -14,6 +14,8 @@ public class AppDbContext : DbContext
 
     public DbSet<MediaFileEntity> MediaFiles => Set<MediaFileEntity>();
 
+    public DbSet<MediaAudioTrackEntity> MediaAudioTracks => Set<MediaAudioTrackEntity>();
+
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         base.OnModelCreating(modelBuilder);

@@ -44,6 +44,7 @@ label {
 }
 
 input,
+select,
 button {
   font: inherit;
   color: inherit;
@@ -178,4 +179,31 @@ button.library-name {
 
 .library-item.selected {
   border-left-width: 4px;
+}
+
+.transcode-options {
+  display: grid;
+  gap: 0.75rem;
+  grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr));
+  align-items: end;
+  margin-top: 0.25rem;
+}
+
+.transcode-options[hidden] {
+  display: none;
+}
+
+/* Long track names would otherwise widen the select past its column. */
+.transcode-options label,
+.transcode-options select {
+  min-width: 0;
+  width: 100%;
+}
+
+.transcode-options .status {
+  grid-column: 1 / -1;
+}
+
+.status-awaitingoptions {
+  border-left-style: dotted;
 }

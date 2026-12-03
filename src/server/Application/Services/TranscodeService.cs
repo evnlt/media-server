@@ -32,6 +32,43 @@ public class TranscodeService : ITranscodeService
         _logger = logger;
     }
 
+    public async Task PrepareAsync(Guid mediaFileId, CancellationToken cancellationToken = default)
+    {
+        MediaFileEntity mediaFile = await _db.MediaFiles.FirstOrDefaultAsync(x => x.Id == mediaFileId, cancellationToken)
+            ?? throw new InvalidOperationException($"Media file {mediaFileId} does not exist.");
+
+        try
+        {
+            MediaProbeModel probe = await _transcoder.ProbeAsync(LocalPathOf(mediaFile.StoragePath), cancellationToken);
+
+            mediaFile.SourceHeight = probe.VideoHeight;
+            mediaFile.AudioTracks = probe.AudioStreams
+                .Select(x => new MediaAudioTrackEntity
+                {
+                    MediaFileId = mediaFile.Id,
+                    StreamIndex = x.Index,
+                    Language = Truncate(x.Language),
+                    Title = Truncate(x.Title),
+                    Codec = Truncate(x.Codec),
+                    Channels = x.Channels,
+                    IsDefault = x.IsDefault
+                })
+                .ToList();
+            mediaFile.Status = MediaFileStatus.AwaitingOptions;
+            await _db.SaveChangesAsync(cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogError(ex, "Reading the tracks of media file {MediaFileId} failed.", mediaFile.Id);
+
+            // Unlike a failed transcode, nothing could ever be made of this file, so it isn't kept.
+            mediaFile.Status = MediaFileStatus.Failed;
+            mediaFile.FailureReason = FailureReasonOf(ex, mediaFile.Id);
+            await _db.SaveChangesAsync(CancellationToken.None);
+            await DeleteQuietlyAsync(mediaFile.StoragePath, "unreadable upload");
+        }
+    }
+
     public async Task ProcessAsync(Guid mediaFileId, CancellationToken cancellationToken = default)
     {
         MediaFileEntity? mediaFile = await _db.MediaFiles.FirstOrDefaultAsync(x => x.Id == mediaFileId, cancellationToken);
@@ -54,9 +91,14 @@ public class TranscodeService : ITranscodeService
         {
             string sourcePath = LocalPathOf(sourceStoragePath);
             string outputPath = LocalPathOf(outputStoragePath);
+            TranscodeOptionsModel options = new()
+            {
+                MaxHeight = mediaFile.TargetHeight ?? throw new InvalidOperationException("No resolution was chosen for this file."),
+                AudioStreamIndex = mediaFile.AudioStreamIndex
+            };
 
             double? durationSeconds = await _transcoder.TranscodeAsync(
-                sourcePath, outputPath, fraction => _progressTracker.Report(mediaFile.Id, fraction), cancellationToken);
+                sourcePath, outputPath, options, fraction => _progressTracker.Report(mediaFile.Id, fraction), cancellationToken);
 
             StorageItemMetadataModel output = await _storage.GetMetadataAsync(outputStoragePath, CancellationToken.None)
                 ?? throw new InvalidOperationException("The transcoded file is missing from storage although ffmpeg reported success.");
@@ -161,6 +203,11 @@ public class TranscodeService : ITranscodeService
         }
 
         return reason.Length > MediaFileEntity.FailureReasonMaxLength ? reason[..MediaFileEntity.FailureReasonMaxLength] : reason;
+    }
+
+    private static string? Truncate(string? text)
+    {
+        return text is { Length: > MediaAudioTrackEntity.TextMaxLength } ? text[..MediaAudioTrackEntity.TextMaxLength] : text;
     }
 
     private string LocalPathOf(string storagePath)

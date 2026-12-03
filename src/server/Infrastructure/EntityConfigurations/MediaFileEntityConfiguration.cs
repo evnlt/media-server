@@ -24,6 +24,11 @@ public sealed class MediaFileEntityConfiguration : IEntityTypeConfiguration<Medi
         builder.Property(x => x.FailureReason)
             .HasMaxLength(MediaFileEntity.FailureReasonMaxLength);
 
+        builder.HasMany(x => x.AudioTracks)
+            .WithOne()
+            .HasForeignKey(x => x.MediaFileId)
+            .OnDelete(DeleteBehavior.Cascade);
+
         builder.HasIndex(x => x.Status);
     }
 }

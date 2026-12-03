@@ -1,5 +1,6 @@
 import { downloadUrl, listMedia, type MediaFile } from '../api/media';
 import { formatDuration, formatSize } from '../format';
+import { renderTranscodeOptions } from './transcode-options';
 
 const pollIntervalMs = 10_000;
 
@@ -21,6 +22,8 @@ export function renderLibraryList(container: HTMLElement, onSelect: (mediaFile: 
   let timer: number | undefined;
   let mediaFiles: MediaFile[] = [];
   let selectedId: string | null = null;
+  // Kept across re-renders so a poll doesn't reset a menu the user is filling in.
+  const optionForms = new Map<string, HTMLFormElement>();
 
   async function refresh(): Promise<void> {
     window.clearTimeout(timer);
@@ -61,7 +64,32 @@ export function renderLibraryList(container: HTMLElement, onSelect: (mediaFile: 
   }
 
   function render(): void {
-    items.replaceChildren(...mediaFiles.map((mediaFile) => renderItem(mediaFile, mediaFile.id === selectedId, onSelect)));
+    for (const id of optionForms.keys()) {
+      if (!mediaFiles.some((mediaFile) => mediaFile.id === id && mediaFile.status === 'AwaitingOptions')) {
+        optionForms.delete(id);
+      }
+    }
+
+    items.replaceChildren(
+      ...mediaFiles.map((mediaFile) => {
+        const item = renderItem(mediaFile, mediaFile.id === selectedId, onSelect);
+        if (mediaFile.status === 'AwaitingOptions') {
+          item.append(optionsFormFor(mediaFile.id));
+        }
+
+        return item;
+      }),
+    );
+  }
+
+  function optionsFormFor(id: string): HTMLFormElement {
+    let form = optionForms.get(id);
+    if (!form) {
+      form = renderTranscodeOptions(id, () => void refresh());
+      optionForms.set(id, form);
+    }
+
+    return form;
   }
 
   function setSelected(id: string | null): void {
@@ -118,6 +146,8 @@ function describe(mediaFile: MediaFile): string {
       return 'waiting to convert';
     case 'Uploading':
       return 'uploading';
+    case 'AwaitingOptions':
+      return `${size} - choose how to convert it`;
     case 'Missing':
       return 'file missing from storage';
     case 'Failed':

@@ -1,4 +1,4 @@
-export type MediaStatus = 'Uploading' | 'Queued' | 'Transcoding' | 'Ready' | 'Failed' | 'Missing';
+export type MediaStatus = 'Uploading' | 'AwaitingOptions' | 'Queued' | 'Transcoding' | 'Ready' | 'Failed' | 'Missing';
 
 export interface MediaFile {
   id: string;
@@ -11,6 +11,21 @@ export interface MediaFile {
   createdAt: string;
 }
 
+export interface AudioTrack {
+  streamIndex: number;
+  language: string | null;
+  title: string | null;
+  codec: string | null;
+  channels: number | null;
+  isDefault: boolean;
+}
+
+export interface TranscodeChoices {
+  sourceHeight: number;
+  heights: number[];
+  audioTracks: AudioTrack[];
+}
+
 export async function listMedia(): Promise<MediaFile[]> {
   const response = await fetch('/api/media');
   if (!response.ok) {
@@ -20,14 +35,73 @@ export async function listMedia(): Promise<MediaFile[]> {
   return response.json();
 }
 
+export async function getTranscodeChoices(id: string): Promise<TranscodeChoices> {
+  const response = await fetch(`/api/media/${encodeURIComponent(id)}/transcode-options`);
+  if (!response.ok) {
+    throw new Error(await describeResponse(response, 'Could not load the options'));
+  }
+
+  return response.json();
+}
+
+export async function startTranscode(id: string, height: number, audioStreamIndex: number | null): Promise<MediaFile> {
+  const response = await fetch(`/api/media/${encodeURIComponent(id)}/transcode`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ height, audioStreamIndex }),
+  });
+  if (!response.ok) {
+    throw new Error(await describeResponse(response, 'Could not start the conversion'));
+  }
+
+  return response.json();
+}
+
+async function describeResponse(response: Response, fallback: string): Promise<string> {
+  if (response.status === 401) {
+    return 'Session expired. Log in again.';
+  }
+
+  try {
+    const problem = (await response.json()) as { title?: string; detail?: string };
+    return problem.detail ?? problem.title ?? `${fallback} (${response.status}).`;
+  } catch {
+    return `${fallback} (${response.status}).`;
+  }
+}
+
+export async function getTranscodeHeights(sourceHeight: number): Promise<number[]> {
+  const response = await fetch(`/api/media/transcode-heights?sourceHeight=${encodeURIComponent(sourceHeight)}`);
+  if (!response.ok) {
+    throw new Error(await describeResponse(response, 'Could not load the resolutions'));
+  }
+
+  return response.json();
+}
+
+// audioTrack is the position among the file's audio tracks, null when it has none.
+export interface UploadChoices {
+  height: number;
+  audioTrack: number | null;
+}
+
 // XMLHttpRequest rather than fetch: fetch can't report upload progress.
-export function uploadMedia(file: File, onProgress: (fraction: number) => void): Promise<MediaFile> {
+// Choices go in the query string because the server streams the file part as it arrives.
+export function uploadMedia(file: File, choices: UploadChoices | null, onProgress: (fraction: number) => void): Promise<MediaFile> {
   return new Promise((resolve, reject) => {
     const form = new FormData();
     form.append('file', file);
 
     const xhr = new XMLHttpRequest();
-    xhr.open('POST', '/api/media');
+    const query = new URLSearchParams();
+    if (choices) {
+      query.set('height', String(choices.height));
+      if (choices.audioTrack !== null) {
+        query.set('audioTrack', String(choices.audioTrack));
+      }
+    }
+
+    xhr.open('POST', query.size > 0 ? `/api/media?${query}` : '/api/media');
 
     xhr.upload.addEventListener('progress', (event) => {
       if (event.lengthComputable) {
